@@ -73,9 +73,10 @@ Ante la duda, respondé isStrike: false.`;
 }
 
 // Desde el 10/11 las llamadas pasaban los 25 s y se cortaban por este
-// timeout ("This operation was aborted", #2). 50 s deja margen; la función
-// de Vercel tiene bastante más (Fluid Compute).
-const FETCH_TIMEOUT_MS = 50_000;
+// timeout ("This operation was aborted", #2). Es por intento: dos de 35 s
+// más los 10 s de Google News entran en los 90 s que espera Supabase
+// (supabase-cron.sql).
+const FETCH_TIMEOUT_MS = 35_000;
 
 // Modelo fijo y no el alias "gemini-flash-latest": desde el 10/11 el alias
 // (y gemini-3.8-flash, al que probablemente apunta) no devuelve nada por
@@ -83,31 +84,23 @@ const FETCH_TIMEOUT_MS = 50_000;
 // (probado el 15/11, #2).
 const DEFAULT_MODEL = "gemini-3.5-flash";
 
-export async function classifyStrike(
-  candidates: NewsItem[]
-): Promise<StrikeClassification> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("Falta la variable de entorno GEMINI_API_KEY");
-  }
+// Se usa cuando el principal responde 503 o no contesta a tiempo: del 17 al
+// 18/12 falló así todo un día y el sitio quedó sin datos.
+const FALLBACK_MODEL = "gemini-3.5-flash-lite";
 
-  // Validate the model name to prevent path traversal in the URL segment.
-  const rawModel = process.env.GEMINI_MODEL || DEFAULT_MODEL;
-  const model = /^[\w.-]+$/.test(rawModel) ? rawModel : DEFAULT_MODEL;
-
+async function callGemini(model: string, apiKey: string, prompt: string): Promise<Response> {
   // La clave va en el header y no en la query string, para que no quede en
   // logs de URLs.
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  let res: Response;
   try {
-    res = await fetch(url, {
+    return await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: buildPrompt(candidates) }] }],
+        contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
           responseMimeType: "application/json",
           // Clasificar titulares no necesita razonamiento largo, y el
@@ -121,6 +114,31 @@ export async function classifyStrike(
     });
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export async function classifyStrike(
+  candidates: NewsItem[]
+): Promise<StrikeClassification> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("Falta la variable de entorno GEMINI_API_KEY");
+  }
+
+  // Validate the model name to prevent path traversal in the URL segment.
+  const rawModel = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const model = /^[\w.-]+$/.test(rawModel) ? rawModel : DEFAULT_MODEL;
+
+  const prompt = buildPrompt(candidates);
+  let res = await callGemini(model, apiKey, prompt).catch((e: unknown) => {
+    if (e instanceof Error && e.name === "AbortError") return null;
+    throw e;
+  });
+  if (!res || res.status === 503) {
+    console.warn(
+      `[gemini] ${model} ${res ? "respondió 503" : "no contestó a tiempo"} -> se prueba con ${FALLBACK_MODEL}`
+    );
+    res = await callGemini(FALLBACK_MODEL, apiKey, prompt);
   }
 
   if (!res.ok) {

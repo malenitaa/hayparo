@@ -42,7 +42,7 @@ select cron.schedule(
         where name = 'hayparo_cron_secret'
       )
     ),
-    -- La ruta puede tardar hasta ~60 s (10 s de Google News + 50 s de Gemini).
+    -- La ruta puede tardar hasta ~80 s (10 s de Google News + 2 x 35 s de Gemini).
     timeout_milliseconds := 90000
   );
   $$
