@@ -43,7 +43,11 @@ export async function GET(request: Request) {
     return Response.json({ ok: true, skipped: true, reason: "manual-override" });
   }
 
-  if (current.ok && !current.isStrike) {
+  // El salteo por "calma reciente" vale solo dentro del mismo día (hora
+  // argentina). Si el último chequeo es de ayer, la página ya muestra "?"
+  // desde las 00:00, así que hay que chequear igual aunque hayan pasado
+  // menos de 2 h (p. ej. chequeo a las 23:30 y corrida a las 00:15).
+  if (current.ok && !current.isStrike && isSameBuenosAiresDay(current.updatedAt)) {
     const elapsedMs = Date.now() - Date.parse(current.updatedAt);
     if (Number.isFinite(elapsedMs) && elapsedMs < CALM_RECHECK_INTERVAL_MS) {
       console.log(

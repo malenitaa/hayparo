@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/gemini", () => ({ classifyStrike: vi.fn() }));
 vi.mock("@/lib/google-news", () => ({
@@ -91,6 +91,55 @@ describe("GET /api/cron/check-strike", () => {
   it("sin el secreto, devuelve 401", async () => {
     const res = await GET(new Request("http://localhost/api/cron/check-strike"));
     expect(res.status).toBe(401);
+  });
+});
+
+describe("GET /api/cron/check-strike con calma reciente", () => {
+  const calmAt = (iso: string) =>
+    vi.mocked(getStrikeStatus).mockResolvedValue({
+      ok: true,
+      isStrike: false,
+      message: "",
+      affectedLines: "",
+      updatedBy: "cron",
+      detectedFrom: "",
+      updatedAt: iso,
+    });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("si el último 'no hay paro' es de hoy y de hace menos de 2 h, se saltea", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // 23/12 14:00 en Buenos Aires (UTC-3).
+    vi.setSystemTime(new Date("2026-12-23T17:00:00.000Z"));
+    calmAt("2026-12-23T16:00:00.000Z");
+
+    const res = await GET(request());
+
+    expect(await res.json()).toMatchObject({ ok: true, skipped: true, reason: "calm-recent-check" });
+    expect(classifyStrike).not.toHaveBeenCalled();
+    expect(setStrikeStatus).not.toHaveBeenCalled();
+  });
+
+  it("pasada la medianoche chequea aunque el último chequeo sea de hace menos de 2 h", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // 23/12 00:15 en Buenos Aires; el último chequeo fue el 22/12 a las 23:30.
+    vi.setSystemTime(new Date("2026-12-23T03:15:00.000Z"));
+    calmAt("2026-12-23T02:30:00.000Z");
+    vi.mocked(classifyStrike).mockResolvedValue({
+      isStrike: false,
+      message: "",
+      affectedLines: "",
+      sourceHeadline: "",
+    });
+
+    const res = await GET(request());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).not.toHaveProperty("skipped");
+    expect(setStrikeStatus).toHaveBeenCalledWith(false, "", "", "cron", "");
   });
 });
 
